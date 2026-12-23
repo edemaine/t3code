@@ -33,6 +33,7 @@ describe("inlineCodeFilePathCandidate", () => {
     ["origin/main", null],
     ["z-ai/glm-5.3", null],
     ["docker/Dockerfile", "docker/Dockerfile"],
+    ["api/Pipfile", "api/Pipfile"],
     // punctuation that names a file in a link destination is syntax in code
     ["!dist/index.js", null],
     ["src/a.ts,src/b.ts", null],
@@ -55,6 +56,13 @@ describe("inlineCodeFilePathCandidate", () => {
     ["~/src/C#/Program.cs", "~/src/C#/Program.cs"],
     ["/Users/me/What?.md", "/Users/me/What?.md"],
     ["/home/u/a.ts#L12", "/home/u/a.ts#L12"],
+    ["src/a.ts#L12C5-L14C2", "src/a.ts#L12C5-L14C2"],
+    // a shell variable is not a folder under the project
+    ["$HOME/.zshrc", null],
+    ["$XDG_CONFIG_HOME/app/config.toml", null],
+    ["routes/$threadId.tsx", "routes/$threadId.tsx"],
+    ["config/.caf\u00e9", "config/.caf\u00e9"],
+    ["config/.cafe\u0301", "config/.cafe\u0301"],
   ])("distinguishes file paths from code and hostnames in %s", (source, candidate) => {
     expect(inlineCodeFilePathCandidate(source)).toBe(candidate);
   });
@@ -74,6 +82,10 @@ it.each([
 });
 
 describe("parseMarkdownFileLink", () => {
+  it("links a bare extensionless build file name", () => {
+    expect(parseMarkdownFileLink("Pipfile")).toEqual({ path: "Pipfile" });
+  });
+
   it.each([
     ["C:%5Crepo%5Cimage.png", "C:\\repo\\image.png"],
     ["app/routes/posts.$postId.tsx", "app/routes/posts.$postId.tsx"],
@@ -85,6 +97,7 @@ describe("parseMarkdownFileLink", () => {
     ["a,b.md", "a,b.md"],
     ["hi!.md", "hi!.md"],
     ["odd/C%23.md", "odd/C#.md"],
+    [".gitignore:3", ".gitignore"],
   ])("recognizes %s as a file", (href, path) => {
     expect(parseMarkdownFileLink(href)?.path).toBe(path);
   });
@@ -291,6 +304,32 @@ describe("absoluteFilePathMatches", () => {
     [`see ‛/tmp/dir/file.ts’ now`, "/tmp/dir/file.ts"],
   ])("finds %s as %s", (text, path) => {
     expect(absoluteFilePathMatches(text).map((match) => match.path)).toEqual([path]);
+  });
+
+  it.each([
+    ["see C:\\Users\\me\\clip.mp4 now", "C:\\Users\\me\\clip.mp4"],
+    ["see C:/Users/me/clip.mp4 now", "C:/Users/me/clip.mp4"],
+  ])("finds the Windows drive path in %s", (text, path) => {
+    expect(absoluteFilePathMatches(text).map((match) => match.path)).toEqual([path]);
+  });
+
+  it.each([":42", "#L42"])("links an extensionless script at %s in prose", (position) => {
+    const path = `/repo/me/project/scripts/deploy${position}`;
+    expect(absoluteFilePathMatches(`See ${path} now`).map((match) => match.path)).toEqual([path]);
+  });
+
+  it.each([
+    ["see /repo/src/http.ts#L42 now", ["/repo/src/http.ts#L42"]],
+    ["see /repo/src/http.ts#L42C7-L64 now", ["/repo/src/http.ts#L42C7-L64"]],
+    ["see /repo/src/http.ts now", []],
+  ])("takes a line anchor as a file position outside known roots in %s", (text, paths) => {
+    expect(absoluteFilePathMatches(text).map((match) => match.path)).toEqual(paths);
+  });
+
+  it("skips drive paths on a host that cannot open them", () => {
+    expect(
+      absoluteFilePathMatches("see C:\\a\\b.md and /tmp/c.md", false).map((match) => match.path),
+    ).toEqual(["/tmp/c.md"]);
   });
 
   it("ends a path at an ellipsis", () => {

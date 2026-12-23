@@ -13,7 +13,7 @@ import {
 import { markdownImageSources } from "./markdownImageSources";
 import { markdownFileEmbedLabel, resolveMarkdownMediaPreview } from "./markdownMedia";
 import { resolveMarkdownLinkPresentation } from "./markdownLinks";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { parseEnrichedMarkdown as parseMarkdown } from "./parseEnrichedMarkdown.test-support";
 
 describe("HTML in native Markdown", () => {
@@ -28,7 +28,7 @@ describe("HTML in native Markdown", () => {
     const source = `${directive}{prompt="Draft it"}`;
     const markdown = renderCodexInlineDirectivesAsMarkdown(source);
     for (const native of [
-      markdownForNativeRendering(markdownForNativeParsing(markdown)),
+      markdownForNativeRendering(markdown),
       markdownForNativeParsing(markdown),
     ]) {
       const tree = await parseMarkdown(native);
@@ -80,7 +80,7 @@ describe("HTML in native Markdown", () => {
     const markdown =
       "| Status | Preview URL |\n| - | - |\n| Done | <a href='https://commit.example.com'>Commit</a><br><a href='https://branch.example.com'>Branch</a> |\n| • One<br/>• Two<BR />**Three** | `<br>` |";
     // md4c decodes the reference to a newline in the cell's text, as remark does.
-    expect(markdownForNativeRendering(markdownForNativeParsing(markdown))).toContain(
+    expect(markdownForNativeRendering(markdown)).toContain(
       "| • One&#10;• Two&#10;**Three** | `<br>` |",
     );
     const table = parseMarkdownDocument(markdown).children[0];
@@ -97,6 +97,42 @@ describe("HTML in native Markdown", () => {
       { children: [{ value: "• One\n• Two\n" }, { type: "strong" }] },
       { children: [{ type: "inlineCode", value: "<br>" }] },
     ]);
+  });
+
+  it("reads a </br> end tag as a line break, as an HTML parser does", () => {
+    expect(markdownWithHtml("Line one</br>line two")).toBe("Line one  \nline two");
+    expect(markdownWithHtml("| Status |\n| --- |\n| A</BR >B |")).toBe(
+      "| Status |\n| --- |\n| A&#10;B |",
+    );
+    expect(markdownWithHtml("<br-label>New</br-label> release")).toBe("New release");
+  });
+
+  it.each([
+    ["Line 1<BR/>\r\nLine 2", ["Line 1", "LineBreak", "Line 2"]],
+    ["Line 1\n<br>Line 2", ["Line 1", "LineBreak", "Line 2"]],
+    ["Line 1<br><br>Line 2", ["Line 1", "LineBreak", "LineBreak", "Line 2"]],
+    ["Line 1<br> <br>Line 2", ["Line 1", "LineBreak", "LineBreak", "Line 2"]],
+    ["Line 1<br>\n  <br>\n  Line 2", ["Line 1", "LineBreak", "LineBreak", "Line 2"]],
+    ["<br>Line 2", ["LineBreak", "Line 2"]],
+  ])("keeps an HTML link whole when %j breaks its line", async (label, expected) => {
+    const link = `<a href="https://example.com">${label}</a>`;
+    for (const [markdown, links] of [
+      [`See ${link} and ${link}`, 2],
+      [`<a href="https://example.com">\n  ${label}\n</a>`, 1],
+      [`<div align="center">\n  ${link}\n</div>`, 1],
+    ] as const) {
+      const native = markdownForNativeRendering(markdown, true);
+      const tree = await parseMarkdown(native);
+      expect(tree.children).toHaveLength(1);
+      const rendered = tree.children?.[0]?.children
+        ?.filter(({ type }) => type === "Link")
+        .map((node) =>
+          node.children
+            ?.filter(({ type }) => type !== "SoftBreak")
+            .map(({ type, content }) => (type === "Text" ? content : type)),
+        );
+      expect(rendered).toEqual(Array.from({ length: links }, () => expected));
+    }
   });
 
   it("keeps anchor text unlinked for unsafe hrefs", () => {
@@ -173,9 +209,9 @@ describe("file embeds in native thread and file Markdown", () => {
     const images =
       "![before](./before.png)\n![after light](./after-light.png) \\\n![after dark][dark]";
     const source = `Shots:\n\n${images}\n\n![a](./a.svg) ![b](./b.svg)\n![c](./c.svg)\n\nNext\n\n[dark]: ./after-dark.png`;
-    const paragraphs = (
-      await parseMarkdown(markdownForNativeRendering(markdownForNativeParsing(source)))
-    ).children?.map((block) => block.children?.map((child) => child.type).join(" "));
+    const paragraphs = (await parseMarkdown(markdownForNativeRendering(source))).children?.map(
+      (block) => block.children?.map((child) => child.type).join(" "),
+    );
     expect(paragraphs).toEqual([
       "Text",
       "Image",
@@ -234,9 +270,7 @@ describe("Windows paths in native Markdown", () => {
       "> ![quoted](\n> " + image + ")",
     ].join("\n\n");
 
-    const native = await parseMarkdown(
-      markdownForNativeRendering(markdownForNativeParsing(markdown)),
-    );
+    const native = await parseMarkdown(markdownForNativeRendering(markdown));
     const urls: string[] = [];
     const collect = (node: { attributes?: { url?: string }; children?: unknown[] }) => {
       if (node.attributes?.url) urls.push(node.attributes.url);

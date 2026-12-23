@@ -4,7 +4,6 @@ import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
 import type { Root, RootContent } from "mdast";
 import {
-  markdownForNativeParsing,
   markdownForNativeRendering,
   markdownWithProseFileLinks,
   markdownWithHtml,
@@ -19,7 +18,8 @@ describe("absolute paths in prose", () => {
     expect(rewrite(`Saved to ${path}.`)).toBe(`Saved to [${path}](<${path}>).`);
     expect(
       markdownForNativeRendering(
-        markdownForNativeParsing("Intro /tmp/notes.md\n| a | c |\n|---|---|\n| `./a\\|b.ts` | b |"),
+        "Intro /tmp/notes.md\n| a | c |\n|---|---|\n| `./a\\|b.ts` | b |",
+        true,
       ),
     ).toContain("[/tmp/notes.md](</tmp/notes.md>)");
     expect(rewrite(String.raw`See \* and /tmp/notes.md.`)).toBe(
@@ -27,6 +27,18 @@ describe("absolute paths in prose", () => {
     );
     for (const decoded of [String.raw`See /tmp/a\_b.md.`, "See /tmp/a&copy;.md."])
       expect(rewrite(decoded)).toBe(decoded);
+  });
+
+  it("links drive paths as written, except on a host that cannot open them", () => {
+    const markdown = String.raw`See C:\me\.t3\a.png and /home/a/b.ts.`;
+    const rewriteFor = (windowsDrivePaths: boolean | undefined) =>
+      markdownWithProseFileLinks(markdown, windowsDrivePaths);
+    expect(rewriteFor(undefined)).toBe(
+      String.raw`See [C:\\me\\.t3\\a.png](<C:\\me\\.t3\\a.png>) and [/home/a/b.ts](</home/a/b.ts>).`,
+    );
+    expect(rewriteFor(false)).toBe(
+      String.raw`See C:\me\.t3\a.png and [/home/a/b.ts](</home/a/b.ts>).`,
+    );
   });
 });
 
@@ -50,17 +62,16 @@ describe("inline code that names a file", () => {
       for (let length = 0; length <= document.length; length++) {
         const prefix = document.slice(0, length);
         const expected = previousTableBreaks(markdownWithHtml(prefix));
-        expect(
-          markdownForNativeRendering(markdownForNativeParsing(prefix)),
-          JSON.stringify(prefix),
-        ).toBe(expected);
+        expect(markdownForNativeRendering(prefix, undefined), JSON.stringify(prefix)).toBe(
+          expected,
+        );
       }
     }
   });
 
   it("keeps file-shaped inline code literal until the environment confirms it", () => {
     const markdown = "See `repo/.lake`, `~/.cache/lean-rubik-tail`, and [README](./README.md).";
-    expect(markdownForNativeRendering(markdownForNativeParsing(markdown))).toBe(markdown);
+    expect(markdownForNativeRendering(markdown, true)).toBe(markdown);
   });
 
   it("keeps commands, identifiers and URLs as code", () => {

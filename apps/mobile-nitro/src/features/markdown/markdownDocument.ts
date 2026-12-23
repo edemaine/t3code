@@ -9,6 +9,11 @@ import {
   parseMarkdownFileLink,
   visitMarkdownLines,
 } from "@t3tools/shared/markdownLinks";
+import {
+  markdownWithNativeAutolinks as wrapNativeAutolinks,
+  mayShareUnfinishedHtmlTag,
+} from "@t3tools/shared/markdownNativeAutolinks";
+import { createMarkdownBlockFold } from "@t3tools/shared/markdownStreamBlocks";
 
 // apps/mobile's useEnrichedLinkVariants pill geometry.
 const PILL = { radius: 6, paddingHorizontal: 5, paddingVertical: 2 };
@@ -45,7 +50,8 @@ export function joinLinksJson(first: string, second: string): string {
   if (second === "") return first;
   return `${first.slice(0, -1)},${second.slice(1)}`;
 }
-const SCHEME = /^[a-z][a-z\d+.-]*:/i;
+// A digit after the colon is a line (`Makefile:3`), not a scheme; drive paths (`C:/`) stay out.
+const SCHEME = /^[a-z][a-z\d+.-]*:(?!\d)/i;
 const MAX_CACHED = 256;
 
 /** Memoizes by markdown string: rows rebind the same messages as they scroll. */
@@ -62,11 +68,40 @@ function cached<T>(compute: (markdown: string) => T) {
   };
 }
 
-export const markdownLinkUrls = cached(
-  (markdown: string): ReadonlySet<string> => new Set(extractMarkdownLinkHrefs(markdown)),
-);
+function linkTargets(markdown: string) {
+  return markdown.includes("](") ? extractMarkdownLinkHrefs(markdown) : [];
+}
 
+const foldLinkTargets = createMarkdownBlockFold(linkTargets, (blocks) => new Set(blocks.flat()));
+
+/** The finished blocks keep their URLs until the open block adds one. */
+export const markdownLinkUrls = cached((markdown: string): ReadonlySet<string> => {
+  const blocks = foldLinkTargets(markdown);
+  if (blocks === null) return new Set(linkTargets(markdown));
+  const tail = linkTargets(blocks.tail);
+  return tail.every((href) => blocks.finished.has(href))
+    ? blocks.finished
+    : new Set([...blocks.finished, ...tail]);
+});
+
+const MAX_CACHED_LINK_ENTRIES = 2048;
 const fileLinksByColor = new Map<string, (markdown: string) => string>();
+
+/** One `linksJson` entry, or "" when `url` is not a file link. */
+function fileLinkEntryJson(url: string, fileColor: string): string {
+  const href = normalizeMarkdownLinkDestination(url);
+  if (inlineCodeFileLinkKind(href)) return "";
+  const target =
+    SCHEME.test(href) && !/^(?:file|sandbox):/i.test(href) ? null : parseMarkdownFileLink(href);
+  if (target === null) return "";
+  const entry: MarkdownLinkEntry = {
+    url,
+    color: fileColor,
+    icon: `file-icons/pierre_${resolveMarkdownFileIcon(target.path)}.png`,
+    pill: markdownLinkPill(fileLinkLabel(target, new Map())),
+  };
+  return JSON.stringify(entry);
+}
 
 /**
  * The document's file links as pills of their file name and icon, like apps/mobile's
@@ -76,24 +111,26 @@ const fileLinksByColor = new Map<string, (markdown: string) => string>();
 export function markdownLinksJson(markdown: string, fileColor: string): string {
   let compute = fileLinksByColor.get(fileColor);
   if (compute === undefined) {
-    compute = cached((text) => {
-      const entries: MarkdownLinkEntry[] = [];
-      for (const url of markdownLinkUrls(text)) {
-        const href = normalizeMarkdownLinkDestination(url);
-        if (inlineCodeFileLinkKind(href)) continue;
-        const target =
-          SCHEME.test(href) && !/^(?:file|sandbox):/i.test(href)
-            ? null
-            : parseMarkdownFileLink(href);
-        if (target === null) continue;
-        entries.push({
-          url,
-          color: fileColor,
-          icon: `file-icons/pierre_${resolveMarkdownFileIcon(target.path)}.png`,
-          pill: markdownLinkPill(fileLinkLabel(target, new Map())),
-        });
+    const entryByUrl = new Map<string, string>();
+    const entryJson = (url: string) => {
+      let entry = entryByUrl.get(url);
+      if (entry === undefined) {
+        if (entryByUrl.size >= MAX_CACHED_LINK_ENTRIES) entryByUrl.clear();
+        entry = fileLinkEntryJson(url, fileColor);
+        entryByUrl.set(url, entry);
       }
-      return entries.length === 0 ? "" : JSON.stringify(entries);
+      return entry;
+    };
+    const jsonByUrls = new WeakMap<ReadonlySet<string>, string>();
+    compute = cached((text) => {
+      const urls = markdownLinkUrls(text);
+      let json = jsonByUrls.get(urls);
+      if (json === undefined) {
+        const entries = Array.from(urls, entryJson).filter((entry) => entry !== "");
+        json = entries.length === 0 ? "" : `[${entries.join(",")}]`;
+        jsonByUrls.set(urls, json);
+      }
+      return json;
     });
     fileLinksByColor.set(fileColor, compute);
   }
@@ -114,6 +151,26 @@ export type MarkdownPart =
       readonly slot?: number;
       readonly image: MarkdownImage;
     };
+
+export function markdownCitationRange(
+  parts: ReadonlyArray<MarkdownPart>,
+  selected: number,
+  rendered: (index: number) => string,
+  start: number,
+  end: number,
+) {
+  let text = "";
+  let offset = 0;
+  for (const [index, part] of parts.entries()) {
+    if (part.kind === "image") continue;
+    const block = rendered(index);
+    if (!block) continue;
+    if (text) text += "\n";
+    if (index === selected) offset = text.length;
+    text += block;
+  }
+  return { text, start: offset + start, end: offset + end };
+}
 
 // A backtick fence's info string can't hold backticks, else the line is an inline code span.
 const FENCE = /^ {0,3}((?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(?:(`{3,})(?=[^`]*$)|(~{3,}))/;
@@ -527,6 +584,21 @@ function splitParagraphLineImages(
 
 const mediaScanSource = cached(maskMultilineCodeSpans);
 
+export function markdownWithReadOnlyTasks(markdown: string): string {
+  if (!/\[[ xX]\]/.test(markdown)) return markdown;
+  let result = "";
+  let cursor = 0;
+  visitMarkdownLines(mediaScanSource(markdown), (line, start, code) => {
+    if (code) return;
+    const task = /^(?:[ \t>]*(?:[-+*]|\d{1,9}[.)])[ \t])+[ \t]*\[([ xX])\](?=\s|$)/.exec(line);
+    if (!task) return;
+    const end = start + task[0].length;
+    result += markdown.slice(cursor, end - 3) + (task[1] === " " ? "☐" : "☑");
+    cursor = end;
+  });
+  return result + markdown.slice(cursor);
+}
+
 /**
  * The document split around block & trailing images outside code, the ones apps/mobile draws
  * with its own image renderer (left aligned, at most 480 pt, tappable). One part when none.
@@ -782,7 +854,66 @@ export function inlineVideoLinks<T extends { readonly name: string }>(
   };
 }
 
+/** Every bare URL written as `<url>`, so md4c links it where web does, like apps/mobile. */
+export const markdownWithNativeAutolinks = cached(wrapNativeAutolinks);
+
 /** The document with its inline HTML `<img>` tags as Markdown images. */
 export const markdownWithHtmlImages = cached((markdown: string): string =>
   rewriteInlineMarkdownImageUrls(markdown, NO_REPLACEMENTS),
 );
+
+const HTML_IMAGE = /<img\b/i;
+
+export function markdownWithoutFileLinks(text: string, nativeAutolinks: boolean) {
+  const markdown = markdownWithHtmlImages(text);
+  return nativeAutolinks ? markdownWithNativeAutolinks(markdown) : markdown;
+}
+
+function streamedPreparedMarkdown(nativeAutolinks: boolean) {
+  const prepared = (block: string) => (nativeAutolinks ? wrapNativeAutolinks(block) : block);
+  const fold = createMarkdownBlockFold(
+    // An `<img>` is rewritten with the link definitions of the whole document.
+    (source) => {
+      if (HTML_IMAGE.test(source)) return null;
+      return { source, markdown: prepared(source) };
+    },
+    (blocks) => {
+      // A block that ends inside an HTML tag, which a later block's URL may be an attribute of.
+      let opensTag = false;
+      for (const { source } of blocks) {
+        if (opensTag && mayShareUnfinishedHtmlTag.later(source)) return null;
+        opensTag ||= mayShareUnfinishedHtmlTag.earlier(source);
+      }
+      return { opensTag, markdown: blocks.map((block) => block.markdown).join("") };
+    },
+  );
+  return cached((text: string): string => {
+    const blocks = fold(text);
+    if (
+      blocks === null ||
+      HTML_IMAGE.test(blocks.tail) ||
+      (blocks.finished.opensTag && mayShareUnfinishedHtmlTag.later(blocks.tail))
+    ) {
+      return markdownWithoutFileLinks(text, nativeAutolinks);
+    }
+    return blocks.finished.markdown + prepared(blocks.tail);
+  });
+}
+
+const preparedByOptions = new Map<boolean, (text: string) => string>();
+
+/**
+ * The Markdown the native view is given: HTML images as Markdown images
+ * and bare URLs as `<url>` where the renderer parses with md4c (`nativeAutolinks`). A
+ * reply's finished blocks are prepared once, so while it streams each update prepares only the
+ * block still being written.
+ */
+export function preparedMarkdown(text: string, nativeAutolinks: boolean): string {
+  const key = nativeAutolinks;
+  let prepare = preparedByOptions.get(key);
+  if (prepare === undefined) {
+    prepare = streamedPreparedMarkdown(nativeAutolinks);
+    preparedByOptions.set(key, prepare);
+  }
+  return prepare(text);
+}

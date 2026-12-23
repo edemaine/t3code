@@ -1,13 +1,55 @@
+import { extractMarkdownLinkHrefs } from "@t3tools/shared/markdownLinks";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   extractInlineMarkdownImageUrls,
   inlineVideoLinks,
   markdownLinksJson,
+  markdownCitationRange,
+  markdownWithNativeAutolinks,
+  markdownWithReadOnlyTasks,
+  markdownLinkUrls,
   markdownParts,
   markdownWithHtmlImages,
+  preparedMarkdown,
   rewriteInlineMarkdownImageUrls,
 } from "./markdownDocument.ts";
+
+it("locates the selected copy of repeated text across an image", () => {
+  const parts = markdownParts("same\n\n![](https://example.com/a.png)\n\nsame");
+  const range = markdownCitationRange(parts, 2, () => "same", 0, 4);
+  expect(range).toEqual({ text: "same\nsame", start: 5, end: 9 });
+});
+
+it("keeps artifact tasks read-only without changing links or code examples", () => {
+  const example = "\n\n~~~md\n- [ ] example\n~~~";
+  expect(
+    markdownWithReadOnlyTasks("- [ ] [Plan](https://example.com)\n  - [X] Done" + example),
+  ).toBe("- ☐ [Plan](https://example.com)\n  - ☑ Done" + example);
+});
+
+describe("markdownWithNativeAutolinks", () => {
+  it("wraps bare URLs whose host md4c rejects, like a preview-branch `--` host", () => {
+    expect(
+      markdownWithNativeAutolinks("The demo at (https://demo--app.labs.example.xyz/a_(b)) runs."),
+    ).toBe("The demo at (<https://demo--app.labs.example.xyz/a_(b)>) runs.");
+    expect(markdownWithNativeAutolinks("**https://demo--app.example.xyz**; then")).toBe(
+      "**<https://demo--app.example.xyz>**; then",
+    );
+    expect(markdownWithNativeAutolinks("Siehe https://de.example.org/wiki/Straße.")).toBe(
+      "Siehe <https://de.example.org/wiki/Straße>.",
+    );
+  });
+
+  it.each([
+    "See `curl https://demo--app.example.xyz` here",
+    "```\nhttps://demo--app.example.xyz\n```",
+    "[docs](https://demo--app.example.xyz) and [https://demo--app.example.xyz now](u)",
+    "<https://demo--app.example.xyz> as written",
+  ])("leaves code and links alone: %s", (markdown) => {
+    expect(markdownWithNativeAutolinks(markdown)).toBe(markdown);
+  });
+});
 
 describe("markdownParts", () => {
   it("splits out images alone on a line, but not ones in code or lists", () => {
@@ -252,6 +294,19 @@ describe("markdownLinksJson", () => {
     expect(entries[1].icon).toBe("file-icons/pierre_markdown.png");
   });
 
+  it("pills root file names with a line suffix, not URL schemes", () => {
+    const entries = JSON.parse(
+      markdownLinksJson(
+        "See [Makefile](Makefile:3), [index](index.ts:3) and [mail](mailto:a@b.co).",
+        "#0096af",
+      ),
+    );
+    expect(entries.map((entry: { pill: { label: string } }) => entry.pill.label)).toEqual([
+      "Makefile · L3",
+      "index.ts · L3",
+    ]);
+  });
+
   it("uses the default file icon for filenames matching Object.prototype keys", () => {
     const entries = JSON.parse(
       markdownLinksJson(
@@ -263,5 +318,48 @@ describe("markdownLinksJson", () => {
       "file-icons/pierre_default.png",
       "file-icons/pierre_default.png",
     ]);
+  });
+});
+
+describe("a streaming reply", () => {
+  const replies = {
+    "file links, a fence and a path split across lines": [
+      "See `src/index.ts` for details and [the implementation](/tmp/app.ts:12).",
+      "```ts\nconst m = new Map<string, number>();\n\nconst path = `src/a.ts`;\n```",
+      "Open `/Users/me/Mobile\nDocuments/spec.md` or https://example.com/a_b, then `src/index.ts`.",
+    ].join("\n\n"),
+    "a backtick an earlier block leaves open": [
+      "A stray ` here.",
+      "Open `/Users/me/Mobile\nDocuments/spec.md` and `src/a.ts`.",
+      "Then `src/b.ts`.",
+    ].join("\n\n"),
+    "a URL in a tag an earlier block leaves open": [
+      "Look at <a title=x",
+      'href="https://example.com/a">this</a> and https://example.com/b.',
+    ].join("\n\n"),
+    "an HTML image": 'See <img src="/tmp/shot.png"> and `src/c.ts`.\n\nDone https://example.com/b.',
+  };
+  const cases = Object.entries(replies).flatMap(([name, reply]) =>
+    [true, false].map((nativeAutolinks) => ({ name, reply, nativeAutolinks })),
+  );
+
+  it.each(cases)(
+    "is prepared as it would be whole: $name (autolinks $nativeAutolinks)",
+    ({ reply, nativeAutolinks }) => {
+      for (let end = 0; end <= reply.length; end += 1) {
+        const text = reply.slice(0, end);
+        const images = markdownWithHtmlImages(text);
+        const whole = nativeAutolinks ? markdownWithNativeAutolinks(images) : images;
+        expect(preparedMarkdown(text, nativeAutolinks)).toBe(whole);
+        expect([...markdownLinkUrls(whole)]).toEqual([...new Set(extractMarkdownLinkHrefs(whole))]);
+      }
+    },
+  );
+
+  it("keeps the URLs of its finished blocks until the open block adds one", () => {
+    const finished = "See `src/index.ts` and [the implementation](/tmp/app.ts:12).\n\n";
+    const urls = markdownLinkUrls(`${finished}Next`);
+    expect(markdownLinkUrls(`${finished}Next comes \`src/index.ts\``)).toBe(urls);
+    expect(markdownLinkUrls(`${finished}Next comes \`src/other.ts\``)).toBe(urls);
   });
 });

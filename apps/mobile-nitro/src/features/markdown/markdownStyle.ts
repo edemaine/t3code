@@ -88,7 +88,7 @@ function hostLinkVariants(linkColor: string) {
 }
 
 /** `userBubble` is apps/mobile's user message style: every text role in the bubble's foreground. */
-export type MarkdownStyleVariant = "userBubble";
+export type MarkdownStyleVariant = "userBubble" | "forge";
 
 // Keyed by theme, resolver, and typography key so mounting a row costs no serialization.
 const styleJsons = new WeakMap<Theme, WeakMap<MessageResolver, Map<string, string>>>();
@@ -186,7 +186,7 @@ function buildStyleJson(
     h4: heading(4),
     h5: heading(5),
     h6: heading(6),
-    link: { FontFamily: "", Color: linkColor, Underline: false },
+    link: { FontFamily: "", Color: linkColor, Underline: true },
     strong: { FontFamily: uiBoldFamily, FontWeight: "bold", Color: strongColor },
     emphasis: { FontFamily: "", FontStyle: "italic" },
     strikethrough: { Color: theme.tertiary },

@@ -1,15 +1,8 @@
 import { markdownInlineCodeSpans } from "@t3tools/shared/markdownPipeline";
 import { decodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
 import { useAtomValue } from "@effect/atom-react";
-import { AuthFilesystemReadScope } from "@t3tools/contracts";
-import {
-  markdownForNativeRendering,
-  markdownWithFileEmbeds,
-  markdownForNativeParsing,
-  markdownWithProseFileLinks,
-  markdownWithTableBreaks,
-  markdownWithTextDirection,
-} from "../lib/markdownDocument";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import { nativeMarkdown } from "../lib/nativeMarkdownStream";
 import { useGT } from "gt-react-native";
 import { isValidElement, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import { Platform, Share, StyleSheet, useWindowDimensions, View } from "react-native";
@@ -105,7 +98,7 @@ function enrichedStyle(
       fontFamily: style.boldFontFamily,
       fontWeight: boldFontWeight,
     },
-    link: { color: style.linkColor, underline: false },
+    link: { color: style.linkColor, underline: true },
     code: {
       fontFamily: monospace,
       color: style.inlineCodeColor,
@@ -244,14 +237,10 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     props.fileLinkContext?.environmentId ?? null,
     AuthFilesystemReadScope,
   );
-  const normalizedMarkdown = useMemo(
-    () => markdownForNativeParsing(props.markdown),
-    [props.markdown],
-  );
   const source = useAtomValue(
     markdownFileLinks(
-      normalizedMarkdown,
-      canReadFiles && props.fileLinkContext
+      props.markdown,
+      props.localFileLinks !== false && canReadFiles && props.fileLinkContext
         ? { ...props.fileLinkContext, windowsDrivePaths: props.windowsDrivePaths }
         : null,
     ),
@@ -292,20 +281,11 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     }),
     [gt],
   );
-  const { markdown, fileHrefs } = useMemo(() => {
-    if (!fileEmbedLabel) {
-      return {
-        markdown: markdownWithTextDirection(markdownForNativeRendering(source), mathEnabled),
-        fileHrefs: new Set<string>(),
-      };
-    }
-    const content = markdownWithProseFileLinks(source);
-    const files = markdownWithFileEmbeds(content, fileEmbedLabel);
-    return {
-      ...files,
-      markdown: markdownWithTextDirection(markdownWithTableBreaks(files.markdown), mathEnabled),
-    };
-  }, [source, fileEmbedLabel, mathEnabled]);
+  const drivePaths = props.localFileLinks === false ? undefined : props.windowsDrivePaths !== false;
+  const { markdown, fileHrefs } = useMemo(
+    () => nativeMarkdown(source, { drivePaths, math: mathEnabled, fileEmbedLabel }),
+    [source, drivePaths, mathEnabled, fileEmbedLabel],
+  );
   const [parsedLinkUrls, setParsedLinkUrls] = useState<ReadonlyArray<string>>([]);
   const onLinksChange = (links: MarkdownLinkOccurrence[]) => {
     const urls = [...new Set(links.map((link) => link.url))];
